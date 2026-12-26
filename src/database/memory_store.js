@@ -12,8 +12,9 @@
  */
 
 import { DatabaseSync } from "node:sqlite";
+import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, unlinkSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 import { logger } from "../utils/logger.js";
@@ -21,7 +22,21 @@ import { logger } from "../utils/logger.js";
 const log = logger.child({ component: "MemoryStore" });
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const DB_PATH = join(__dirname, "../../data/squad.sqlite");
+// Test files run in parallel processes. Giving each test process its own SQLite
+// file prevents cross-process lock contention on the shared development DB.
+// MEMORY_DB_PATH remains available for explicit deployments and test overrides.
+const DB_PATH = process.env.MEMORY_DB_PATH
+  ?? (process.env.NODE_TEST_CONTEXT
+    ? join(tmpdir(), `minecraft-ai-squad-test-${process.pid}.sqlite`)
+    : join(__dirname, "../../data/squad.sqlite"));
+
+if (process.env.NODE_TEST_CONTEXT && !process.env.MEMORY_DB_PATH) {
+  process.once("exit", () => {
+    for (const suffix of ["", "-wal", "-shm"]) {
+      try { unlinkSync(`${DB_PATH}${suffix}`) } catch { /* already gone */ }
+    }
+  });
+}
 
 // Normalize task status to match schema.sql CHECK constraint
 export function normalizeTaskStatus(status) {
@@ -41,9 +56,11 @@ export function normalizeTaskStatus(status) {
     completed: "completed",
     failed: "failed",
     paused: "paused",
+    waiting_for_input: "paused",
+    waiting_for_resources: "paused",
     cancelled: "cancelled",
   };
-  return map[status] || "received";
+  return map[String(status).toLowerCase()] || "received";
 }
 
 export class MemoryStore {
@@ -132,7 +149,8 @@ export class MemoryStore {
         name VARCHAR(191) NOT NULL,
         version INTEGER NOT NULL DEFAULT 1 CHECK (version > 0),
         blueprint_json TEXT NOT NULL,
-        created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
+        created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE (name, version)
       );
 
       CREATE TABLE IF NOT EXISTS world_knowledge (
@@ -413,6 +431,20 @@ export class MemoryStore {
         "SELECT * FROM task_events WHERE task_id = ? ORDER BY created_at ASC LIMIT ?",
       )
       .all(taskId, limit);
+  }
+
+  recordTaskCheckpoint(taskId, checkpoint) {
+    if (!taskId || !checkpoint || typeof checkpoint !== "object") {
+      throw new Error("Task checkpoint requires a task ID and checkpoint data");
+    }
+    this.recordTaskEvent(taskId, "task:checkpoint", checkpoint);
+  }
+
+  getLatestTaskCheckpoint(taskId) {
+    const row = this.db
+      .prepare("SELECT details_json FROM task_events WHERE task_id = ? AND event = 'task:checkpoint' ORDER BY created_at DESC, rowid DESC LIMIT 1")
+      .get(taskId);
+    return row ? JSON.parse(row.details_json) : null;
   }
 
   getRecentTasks(limit = 10) {

@@ -18,6 +18,24 @@ test('TaskPlanner decomposes "Collect 32 oak logs and build a small house"', () 
   assert.ok(agents.includes('Builder'));
 });
 
+test('TaskPlanner prepares a door, windows, bed, and enough planks for the requested house', () => {
+  const plan = taskPlanner.plan('Build a small wooden house with a door, windows and a bed.');
+  const planks = plan.tasks.find((step) => step.skillId === 'craft_planks');
+  const house = plan.tasks.find((step) => step.skillId === 'build_small_house');
+  assert.equal(planks.args.count, 32);
+  assert.deepEqual(
+    plan.tasks.filter((step) => step.skillId === 'craft_item').map((step) => step.args.itemName),
+    ['oak_door', 'glass_pane', 'red_bed'],
+  );
+  assert.deepEqual(house.args, {
+    material: 'oak_planks',
+    includeDoor: true,
+    includeWindows: true,
+    includeBed: true,
+  });
+  assert.deepEqual(house.requiredMaterials, ['oak_door', 'glass_pane', 'red_bed']);
+});
+
 test('TaskPlanner decomposes mining requests', () => {
   const plan = taskPlanner.plan('mine 16 iron');
   assert.equal(plan.tasks.length, 2);
@@ -68,4 +86,3 @@ test('TaskPlanner routes emergency escape to the real movement skill', () => {
   const plan = taskPlanner.plan('escape danger', 'Survival');
   assert.deepEqual(plan.tasks.map(step => step.skillId), ['escape_danger']);
 });
-

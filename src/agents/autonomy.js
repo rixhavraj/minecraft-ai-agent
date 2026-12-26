@@ -18,6 +18,10 @@ export class AutonomyController {
     this.cognitiveLoop = cognitiveLoop
   }
 
+  setModeController(modeController) {
+    this.modeController = modeController
+  }
+
   start() {
     if (this.timer) return
     void this.tick()
@@ -32,6 +36,7 @@ export class AutonomyController {
 
   async tick() {
     if (!this.bot.entity || this.taskExecutor.isPaused || this.taskExecutor.isEmergencyStopped || this.taskExecutor.activeTask || this.taskExecutor.queue?.length) return
+    if (this.modeController && !this.modeController.canRunNpc()) return
     if (this.now() - this.lastActionAt < this.intervalMs) return
     const time = this.bot.time?.timeOfDay ?? 0
     const hunger = this.bot.food ?? 20

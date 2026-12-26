@@ -45,6 +45,12 @@ const configSchema = z.object({
     username: optionalString,
     worldId: optionalString,
     auth: z.enum(['offline', 'microsoft']).default('offline'),
+    // Connection lifecycle policy. Retries are bounded and reported to the
+    // owner instead of looping forever on a dead server.
+    reconnectMaxAttempts: z.coerce.number().int().min(0).max(50).default(5),
+    reconnectBaseDelayMs: z.coerce.number().int().min(10).max(600_000).default(2_000),
+    reconnectMaxDelayMs: z.coerce.number().int().min(10).max(600_000).default(30_000),
+    spawnTimeoutMs: z.coerce.number().int().min(1_000).max(600_000).default(30_000),
     bots: z.array(botDefinition).default([]),
   }),
   telegram: z.object({
@@ -54,9 +60,9 @@ const configSchema = z.object({
   }),
   providers: z.object({
     provider: z.enum(['auto', 'openrouter', 'groq', 'google', 'ollama', 'huggingface']).default('auto'),
-    providerOrder: z.array(z.enum(['openrouter', 'groq', 'google', 'ollama', 'huggingface'])).default(['groq', 'openrouter', 'google', 'ollama', 'huggingface']),
+    providerOrder: z.array(z.enum(['openrouter', 'groq', 'google', 'ollama', 'huggingface'])).default(['openrouter', 'ollama']),
     openRouterApiKey: optionalString,
-    openRouterModel: z.string().min(1).default('openai/gpt-4o-mini'),
+    openRouterModel: z.string().min(1).default('openrouter/free'),
     groqApiKey: optionalString,
     groqModel: z.string().min(1).default('openai/gpt-oss-20b'),
     googleApiKey: optionalString,
@@ -98,6 +104,10 @@ export function parseConfig(env = process.env) {
       username: env.MINECRAFT_USERNAME,
       worldId: env.MINECRAFT_WORLD_ID,
       auth: env.MINECRAFT_AUTH,
+      reconnectMaxAttempts: env.MINECRAFT_RECONNECT_MAX_ATTEMPTS,
+      reconnectBaseDelayMs: env.MINECRAFT_RECONNECT_BASE_DELAY_MS,
+      reconnectMaxDelayMs: env.MINECRAFT_RECONNECT_MAX_DELAY_MS,
+      spawnTimeoutMs: env.MINECRAFT_SPAWN_TIMEOUT_MS,
       bots,
     },
     telegram: {

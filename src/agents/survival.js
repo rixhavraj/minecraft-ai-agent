@@ -105,9 +105,25 @@ export class SurvivalController {
     this.lastAlerts = new Map();
     this.lastDefenseAt = 0;
     this.lastEmergencyAt = 0;
+    this.lastFoodSearchAt = 0;
     this.previousHealth = null;
+    this.episode = null;
+    this.eventBus = null;
+    this.decisionController = null;
     this.onDeath = () => this.handleDeath();
-    this.onRespawn = () => this.emit(`${this.bot.username} respawned; survival monitoring resumed.`);
+    this.onRespawn = () => {
+      this.episode = null;
+      this.publish('SURVIVAL_RECOVERED', { health: this.bot.health ?? null }, 1);
+      this.emit(`${this.bot.username} respawned; survival monitoring resumed.`);
+      // Restore the paused objective only after vitals have stabilised.
+      const resumeTimer = setTimeout(() => {
+        if (this.taskExecutor?.isEmergencyStopped) return;
+        if ((this.bot.health ?? 20) < 12) return;
+        if (this.taskExecutor?.canResumeObjective?.() === false) return;
+        this.taskExecutor?.resumePausedObjective?.({ reason: 'PLAYER_RESPAWNED' });
+      }, 2_000);
+      resumeTimer.unref?.();
+    };
   }
 
   start() {
@@ -128,8 +144,14 @@ export class SurvivalController {
 
   handleDeath() {
     this.bot.pathfinder?.setGoal(null);
-    this.taskExecutor?.cancelCurrent?.();
-    this.emit(`${this.bot.username} died; cancelled active work and waiting for respawn recovery.`);
+    // Preserve the user's checkpoint across death instead of destroying it.
+    if (typeof this.taskExecutor?.pauseActiveTask === 'function') {
+      this.taskExecutor.pauseActiveTask('PLAYER_DIED');
+    } else {
+      this.taskExecutor?.cancelCurrent?.('PLAYER_DIED');
+    }
+    this.episode = null;
+    this.emit(`${this.bot.username} died; active work paused and checkpoint preserved for respawn recovery.`);
   }
 
   isSurvivalRecoveryActive() {
@@ -137,8 +159,30 @@ export class SurvivalController {
     return Boolean(task && task.issuerName === 'Survival' && /^(escape danger|defend nearby threats)$/.test(String(task.instruction).trim().toLowerCase()));
   }
 
-  interruptOrdinaryWork() {
-    if (!this.isSurvivalRecoveryActive()) this.taskExecutor?.cancelCurrent?.();
+  /**
+   * Pause ordinary work when the executor supports cooperative pause. Legacy
+   * executors without pause fall back to cancellation.
+   */
+  interruptOrdinaryWork(reason = 'SURVIVAL_INTERRUPT') {
+    if (this.isSurvivalRecoveryActive()) return;
+    if (typeof this.taskExecutor?.pauseActiveTask === 'function') this.taskExecutor.pauseActiveTask(reason);
+    else this.taskExecutor?.cancelCurrent?.(reason);
+  }
+
+  setEventBus(eventBus) {
+    this.eventBus = eventBus;
+  }
+
+  setDecisionController(decisionController) {
+    this.decisionController = decisionController;
+  }
+
+  publish(type, payload = {}, priority = 2) {
+    try {
+      this.eventBus?.publish?.(type, { priority, episodeId: this.episode?.id ?? null, payload });
+    } catch {
+      /* observation publishing must never break survival */
+    }
   }
 
   snapshot() {
@@ -175,15 +219,27 @@ export class SurvivalController {
     this.busy = true;
     try {
       const state = this.snapshot();
-      this.monitorThreats(state);
+      if (this.decisionController) {
+        // The decision controller is authoritative for threat response. The
+        // survival controller only observes here (and still handles eating).
+        this.decisionController.observe(state);
+      } else {
+        this.monitorThreats(state);
+      }
       this.previousHealth = state.health;
       if (state.health != null && state.health <= this.criticalHealth) {
-        this.bot.pathfinder?.setGoal(null);
-        this.interruptOrdinaryWork();
-        this.dispatchEmergency('escape danger', 'critical health');
+        if (!this.decisionController) {
+          // Never cancel our own escape navigation: when an escape task is
+          // already running, clearing the pathfinder goal every second is what
+          // previously caused the bot to stand still and die.
+          if (!this.isSurvivalRecoveryActive()) this.bot.pathfinder?.setGoal(null);
+          this.interruptOrdinaryWork('CRITICAL_HEALTH');
+          this.dispatchEmergency('escape danger', 'critical health');
+          this.publish('HEALTH_CRITICAL', { health: state.health, hunger: state.hunger }, 0);
+        }
         this.emitThrottled(
           'critical-health',
-          `${this.bot.username} has critical health (${state.health}/20); active work was cancelled and escape was dispatched.`,
+          `${this.bot.username} has critical health (${state.health}/20); active work was paused and escape was dispatched.`,
         );
       } else {
         this.lastAlerts.delete('critical-health');
@@ -200,6 +256,7 @@ export class SurvivalController {
           'no-food',
           `${this.bot.username} is hungry (${state.hunger}/20) and has no suitable food available for its current hunger level.`,
         );
+        this.requestFood(state.hunger);
         return;
       }
       this.lastAlerts.delete('no-food');
@@ -233,6 +290,10 @@ export class SurvivalController {
     const nearest = state.nearbyHostiles
       .slice()
       .sort((first, second) => first.distance - second.distance)[0];
+    const episodeUpdate = this.trackEpisode(nearest);
+    if (episodeUpdate.detected) this.publish('THREAT_DETECTED', episodeUpdate.detected, 1);
+    if (episodeUpdate.approaching) this.publish('THREAT_APPROACHING', episodeUpdate.approaching, 1);
+    if (episodeUpdate.disappeared) this.publish('THREAT_DISAPPEARED', episodeUpdate.disappeared, 3);
     if (!nearest) {
       this.lastAlerts.delete('nearby-hostile');
       return;
@@ -249,26 +310,91 @@ export class SurvivalController {
     const targetingBot = entity && ((entity.target && (entity.target === this.bot.entity || (this.bot.entity?.id != null && entity.target.id === this.bot.entity.id))) || (entity.metadata?.target != null && entity.metadata.target === this.bot.entity?.id));
     const activeAttack = recentlyDamaged || targetingBot || nearest.distance <= emergencyRange;
     if (activeAttack) {
-      this.bot.pathfinder?.setGoal(null);
-      this.interruptOrdinaryWork();
+      // Preserve the escape task's own navigation goal.
+      if (!this.isSurvivalRecoveryActive()) this.bot.pathfinder?.setGoal(null);
+      this.interruptOrdinaryWork('THREAT_ATTACK');
       // Proximity alone is not an attack. Preempt only on verified damage,
       // a mob targeting the bot, or a genuinely immediate creeper/melee threat.
       this.dispatchEmergency('escape danger', `${nearest.name} at ${nearest.distance} blocks`);
-      this.emitThrottled('combat-preemption', `${this.bot.username} stopped its current task because ${nearest.name} is dangerously close.`);
+      this.emitThrottled('combat-preemption', `${this.bot.username} paused its current task because ${nearest.name} is dangerously close.`);
     }
     if (activeAttack && this.taskExecutor && !this.taskExecutor.activeTask && !(this.taskExecutor.queue?.length) && this.now() - this.lastDefenseAt >= this.alertCooldownMs) {
       this.lastDefenseAt = this.now();
-      void this.taskExecutor.submitCommand('defend nearby threats', 20, 'Survival').catch((error) => {
+      const submitDefense = typeof this.taskExecutor.submitSurvivalTask === 'function'
+        ? this.taskExecutor.submitSurvivalTask('defend nearby threats', 20, { idempotencyKey: 'survival:defend', cooldownMs: this.alertCooldownMs })
+        : this.taskExecutor.submitCommand('defend nearby threats', 20, 'Survival');
+      void Promise.resolve(submitDefense).catch((error) => {
         logger.warn({ err: error, username: this.bot.username }, 'Automatic survival defense dispatch failed');
       });
       this.emit(`Survival dispatched a defense task for nearby ${nearest.name}.`);
     }
   }
 
+  /**
+   * Threat episodes: repeated observations of the same encounter update one
+   * episode instead of spawning a new escape objective for each observation.
+   */
+  trackEpisode(nearest) {
+    const now = this.now();
+    if (!nearest) {
+      if (this.episode && now - this.episode.lastSeenAt >= 5_000) {
+        const disappeared = { ...this.episode };
+        this.episode = null;
+        return { disappeared };
+      }
+      return {};
+    }
+    if (!this.episode) {
+      this.episode = {
+        id: `threat_${now}_${nearest.name}`,
+        name: nearest.name,
+        firstSeenAt: now,
+        lastSeenAt: now,
+        distance: nearest.distance,
+        minDistance: nearest.distance,
+      };
+      return { detected: { ...this.episode } };
+    }
+    const previousDistance = this.episode.distance;
+    this.episode.lastSeenAt = now;
+    this.episode.distance = nearest.distance;
+    this.episode.minDistance = Math.min(this.episode.minDistance, nearest.distance);
+    if (nearest.distance < previousDistance) {
+      return { approaching: { ...this.episode, previousDistance } };
+    }
+    return {};
+  }
+
+  requestFood(hunger) {
+    if (!this.taskExecutor || this.now() - this.lastFoodSearchAt < 45_000) return;
+    const active = this.taskExecutor.activeTask;
+    if (active?.issuerName === 'Survival' && /food|eat|hunt/i.test(String(active.instruction ?? ''))) return;
+    const ownerIsWorking = active && !['Autonomy', 'CognitiveLoop', 'NPCBehaviour', 'Survival'].includes(active.issuerName);
+    if (ownerIsWorking && hunger > 6) return;
+    if (ownerIsWorking && hunger <= 6) this.interruptOrdinaryWork('HUNGER_CRITICAL');
+    this.lastFoodSearchAt = this.now();
+    const priority = hunger <= 6 ? 80 : 10;
+    const submit = typeof this.taskExecutor.submitSurvivalTask === 'function'
+      ? this.taskExecutor.submitSurvivalTask('find food and eat', priority, { idempotencyKey: 'survival:food', cooldownMs: 45_000 })
+      : this.taskExecutor.submitCommand?.('find food and eat', priority, 'Survival');
+    void Promise.resolve(submit).catch((error) => {
+      logger.warn({ err: error, username: this.bot.username }, 'Hungry bot could not start a food search');
+    });
+    this.emit(`${this.bot.username} is hungry (${hunger}/20) with no food, so it is searching for food.`);
+  }
+
   dispatchEmergency(instruction, reason) {
     if (!this.taskExecutor || this.now() - this.lastEmergencyAt < 15_000) return;
     this.lastEmergencyAt = this.now();
-    void this.taskExecutor.submitCommand(instruction, 100, 'Survival').catch((error) => {
+    const metadata = {
+      idempotencyKey: `survival:${instruction}:${this.episode?.id ?? 'unscoped'}`,
+      episodeId: this.episode?.id ?? null,
+      cooldownMs: 30_000,
+    };
+    const submit = typeof this.taskExecutor.submitSurvivalTask === 'function'
+      ? this.taskExecutor.submitSurvivalTask(instruction, 100, metadata)
+      : this.taskExecutor.submitCommand(instruction, 100, 'Survival');
+    void Promise.resolve(submit).catch((error) => {
       logger.warn({ err: error, username: this.bot.username, instruction }, 'Emergency survival action failed to dispatch');
     });
     this.emit(`Survival dispatched ${instruction} because of ${reason}.`);

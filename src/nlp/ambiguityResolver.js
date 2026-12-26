@@ -1,1 +1,15 @@
-export function detectAmbiguity(text, objectives) { const vague=/\b(?:some|a few|nearby|soon|good|small|big|enough)\b/i.test(text); const conflict=/\b(?:stop|cancel)\b/i.test(text)&&objectives.some(o=>!['STOP','CANCEL_OBJECTIVE'].includes(o.skill)); return { clarificationRequired: vague && !objectives.some(o=>o.quantities && Object.keys(o.quantities).length), question: vague ? 'What quantity or size should I use?' : null, contradictions: conflict ? ['Cancellation conflicts with other objectives; latest stop instruction takes priority.'] : [] } }
+export function detectAmbiguity(text, objectives) {
+  const missingGatherQuantity = /\b(?:some|a few|enough)\b/i.test(text)
+    && objectives.some((objective) => ['GATHER', 'MINE'].includes(objective.skill))
+    && !objectives.some((objective) => objective.quantities && Object.keys(objective.quantities).length)
+  const conflict = /\b(?:stop|cancel)\b/i.test(text)
+    && objectives.some((objective) => !['STOP', 'CANCEL_OBJECTIVE'].includes(objective.skill))
+
+  return {
+    clarificationRequired: missingGatherQuantity,
+    question: missingGatherQuantity ? 'How many materials should I gather?' : null,
+    contradictions: conflict
+      ? ['Cancellation conflicts with other objectives; latest stop instruction takes priority.']
+      : [],
+  }
+}

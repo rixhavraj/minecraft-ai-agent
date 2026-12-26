@@ -16,7 +16,10 @@ import { goalManager } from '../tasks/goal_manager.js'
 import { BenchmarkRunner } from '../evaluation/benchmark.js'
 import { languageEngine } from '../nlp/languageEngine.js'
 import { IntelligenceOrchestrator } from '../intelligence/orchestrator.js'
+import { config } from '../config/config.js'
+import { createProviderCandidates } from './providers.js'
 
+languageEngine.setProviderCandidates(createProviderCandidates(config.providers))
 const intelligenceOrchestrator = new IntelligenceOrchestrator({ language: languageEngine, executor: taskExecutor })
 
 const log = logger.child({ component: 'CommandDispatcher' })
@@ -112,11 +115,15 @@ export async function dispatchCommand(inputMessage, { bot, telegram, username = 
 
     return [
       `🤖 Squad Status:`,
+      `Mode: ${execStatus.mode}${execStatus.pausedObjectives?.length ? ` | ${execStatus.pausedObjectives.length} objective(s) paused` : ''}`,
       `Bot: ${botStatus} at ${posStr}`,
       `Health: ${bot?.health ?? 'unknown'}/20 | Hunger: ${bot?.food ?? 'unknown'}/20`,
       `Execution Lock: ${execStatus.isPaused ? 'PAUSED' : (execStatus.isEmergencyStopped ? 'EMERGENCY STOP' : 'ACTIVE')}`,
       `Queued Tasks: ${execStatus.queuedCount}`,
       activeInfo,
+      ...(execStatus.pausedObjectives ?? []).map(
+        (paused) => `Paused: #${paused.id.slice(0, 8)} [${paused.status}] "${paused.instruction}" (step ${paused.step})`,
+      ),
     ].join('\n')
   }
 
@@ -331,4 +338,3 @@ export async function dispatchCommand(inputMessage, { bot, telegram, username = 
   }
   return `🫡 Commander received objective: "${naturalText}".\nAssigned Task #${task.id.slice(0, 8)}. Strategist is planning execution steps...`
 }
-

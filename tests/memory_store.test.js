@@ -37,3 +37,20 @@ test('MemoryStore persists and retrieves blueprints', () => {
   assert.ok(loaded);
   assert.equal(loaded.name, 'Tower');
 });
+
+test('MemoryStore persists the latest task recovery checkpoint', () => {
+  const taskId = memoryStore.createTask('Build a shelter', 4);
+  const checkpoint = {
+    taskId,
+    source: 'Owner',
+    originalInstruction: 'Build a shelter',
+    currentStepIndex: 2,
+    completedSteps: [{ skillId: 'collect_wood', result: { verified: true } }],
+    status: 'paused',
+  };
+  memoryStore.recordTaskCheckpoint(taskId, checkpoint);
+  assert.deepEqual(memoryStore.getLatestTaskCheckpoint(taskId), checkpoint);
+
+  memoryStore.updateTaskStatus(taskId, 'WAITING_FOR_INPUT');
+  assert.equal(memoryStore.getTask(taskId).status, 'paused');
+});

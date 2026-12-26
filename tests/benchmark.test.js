@@ -28,3 +28,20 @@ test('BenchmarkRunner records the real task terminal status', async () => {
   assert.equal(result.status, 'completed')
   assert.equal(result.timedOut, false)
 })
+
+test('BenchmarkRunner reports a blocked task as waiting for input instead of timing out', async () => {
+  const executor = {
+    async submitCommand(instruction) {
+      const id = liveStore.createTask(instruction)
+      liveStore.updateTaskStatus(id, 'waiting_for_input', null, 'Need glass panes')
+      liveStore.recordTaskCheckpoint(id, { taskId: id, status: 'waiting_for_input', blockedReason: 'Need glass panes' })
+      return { id }
+    },
+  }
+  const result = await new BenchmarkRunner({ executor, pollMs: 1 }).run({
+    label: 'blocked runner', instruction: 'build a house with windows', mode: 'simulated', timeoutMs: 1000,
+  })
+  assert.equal(result.success, false)
+  assert.equal(result.status, 'waiting_for_input')
+  assert.equal(result.timedOut, false)
+})

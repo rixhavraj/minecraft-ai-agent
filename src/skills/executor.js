@@ -94,6 +94,9 @@ class SkillExecutor extends EventEmitter {
    * @returns {Promise<{ success: boolean, skillId: string, result: any, duration: number, retries: number, error: string|null }>}
    */
   async execute(bot, skillId, args = {}, options = {}) {
+    if (options.isCurrent && !options.isCurrent()) {
+      return this._failure(skillId, 'Skill execution rejected for a stale bot connection', 0, 0, 'CANCELLED')
+    }
     const skill = this._registry.get(skillId)
     if (!skill) {
       return this._failure(skillId, `Skill "${skillId}" is not registered`, 0, 0)
@@ -136,6 +139,10 @@ class SkillExecutor extends EventEmitter {
 
     if (skill.precondition) {
       const precondition = await skill.precondition(bot, args, context)
+      if (options.signal?.aborted || (options.isCurrent && !options.isCurrent())) {
+        memoryStore.updateAction(actionId, 'CANCELLED', { error: 'Skill execution cancelled before action' })
+        return this._failure(skillId, 'Skill execution cancelled before action', 0, 0, 'CANCELLED')
+      }
       if (precondition === false || precondition?.valid === false) {
         memoryStore.updateAction(actionId, 'FAILED', { error: precondition?.reason ?? 'Skill precondition failed' })
         return this._failure(skillId, precondition?.reason ?? 'Skill precondition failed', 0, 0, 'PRECONDITION_FAILED')
@@ -147,7 +154,7 @@ class SkillExecutor extends EventEmitter {
       await mutex.acquire()
 
       try {
-        if (options.signal?.aborted) throw this._cancelledError()
+        if (options.signal?.aborted || (options.isCurrent && !options.isCurrent())) throw this._cancelledError()
         memoryStore.updateAction(actionId, 'EXECUTING')
         this.emit('skill:start', { skillId, args, attempt })
         this._log.info({ skillId, attempt }, 'Executing skill')
@@ -159,6 +166,7 @@ class SkillExecutor extends EventEmitter {
           skillId,
           options.signal,
         )
+        if (options.signal?.aborted || (options.isCurrent && !options.isCurrent())) throw this._cancelledError()
 
         if (result && typeof result === 'object' && result.success === false) {
           throw new Error(result.error || result.message || `Skill "${skillId}" returned failure`)
@@ -171,6 +179,7 @@ class SkillExecutor extends EventEmitter {
             Math.min(timeoutMs, 15_000),
             `${skillId}:verify`,
           )
+          if (options.signal?.aborted || (options.isCurrent && !options.isCurrent())) throw this._cancelledError()
           const isValid = typeof verifyResult === 'boolean'
             ? verifyResult
             : (verifyResult?.valid ?? verifyResult?.verified ?? true)
@@ -200,7 +209,7 @@ class SkillExecutor extends EventEmitter {
         lastError = error
         // Cancellation and disconnects are terminal. Retrying here can execute
         // stale actions after the bot has left the world.
-        const cancelled = error.code === 'CANCELLED' || options.signal?.aborted
+        const cancelled = error.code === 'CANCELLED' || options.signal?.aborted || (options.isCurrent && !options.isCurrent())
         const willRetry = !cancelled && attempt < maxRetries
         this.emit('skill:error', { skillId, error, attempt, willRetry })
         this._log.warn(

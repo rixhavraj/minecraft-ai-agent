@@ -64,7 +64,8 @@ export class TaskPlanner {
     // Bed/sleep is an explicit survival objective, not a generic scan. First
     // search for a village bed, then invoke the real nighttime preparation
     // skill so the bot only claims sleep after the world verifies it.
-    else if (text.includes('bed') || text.includes('sleep')) {
+    else if ((text.includes('bed') || text.includes('sleep'))
+      && !(text.includes('build') && (text.includes('house') || text.includes('base') || text.includes('shelter')))) {
       subtasks.push({
         id: 'step_find_and_sleep',
         description: 'Immediately search nearby blocks for a bed, run to it, and sleep',
@@ -121,7 +122,40 @@ export class TaskPlanner {
           description: 'Craft logs into wooden planks',
           skillId: 'craft_planks',
           agent: 'Crafter',
-          args: { count: Math.ceil(woodQty / 2) },
+          args: { count: woodQty },
+        })
+      }
+
+      const includeDoor = text.includes('door')
+      const includeWindows = text.includes('window')
+      const includeBed = text.includes('bed')
+      if (includeDoor) {
+        subtasks.push({
+          id: 'step_craft_door',
+          description: 'Craft a wooden door for the house entrance',
+          skillId: 'craft_item',
+          agent: 'Crafter',
+          args: { itemName: `${woodType}_door`, quantity: 1 },
+        })
+      }
+      if (includeWindows) {
+        subtasks.push({
+          id: 'step_craft_windows',
+          description: 'Prepare four glass panes for the house windows',
+          skillId: 'craft_item',
+          agent: 'Crafter',
+          args: { itemName: 'glass_pane', quantity: 4 },
+          requiredMaterials: ['glass_pane'],
+        })
+      }
+      if (includeBed) {
+        subtasks.push({
+          id: 'step_craft_bed',
+          description: 'Craft a bed for the house interior',
+          skillId: 'craft_item',
+          agent: 'Crafter',
+          args: { itemName: 'red_bed', quantity: 1 },
+          requiredMaterials: ['red_bed'],
         })
       }
 
@@ -144,7 +178,17 @@ export class TaskPlanner {
         description: isStone ? 'Construct stone house' : 'Construct small wooden house',
         skillId: isStone ? 'build_stone_house' : 'build_small_house',
         agent: 'Builder',
-        args: { material: isStone ? 'cobblestone' : 'oak_planks' },
+        args: {
+          material: isStone ? 'cobblestone' : 'oak_planks',
+          includeDoor,
+          includeWindows,
+          includeBed,
+        },
+        requiredMaterials: [
+          ...(includeDoor ? [`${woodType}_door`] : []),
+          ...(includeWindows ? ['glass_pane'] : []),
+          ...(includeBed ? ['red_bed'] : []),
+        ],
       })
       subtasks.push({
         id: 'step_save_base_coords',
@@ -237,8 +281,8 @@ export class TaskPlanner {
       } else if (text.includes('farm') || text.includes('harvest') || text.includes('potato') || text.includes('wheat') || text.includes('carrot') || text.includes('beetroot')) {
         const cropType = text.includes('potato') ? 'potatoes' : text.includes('carrot') ? 'carrots' : text.includes('beetroot') ? 'beetroots' : 'wheat'
         const seedName = cropType === 'potatoes' ? 'potato' : cropType === 'carrots' ? 'carrot' : cropType === 'beetroots' ? 'beetroot' : 'wheat_seeds'
-        subtasks.push({ id: 'step_harvest_crop', description: `Harvest mature ${cropType} and replant them`, skillId: 'harvest_crops', agent: 'Farmer', args: { cropType, maxCount: 16, replant: true } })
-        subtasks.push({ id: 'step_plant_crop', description: `Plant available ${cropType} for the next harvest`, skillId: 'plant_crops', agent: 'Farmer', args: { cropType: seedName, maxCount: 16 } })
+        subtasks.push({ id: 'step_harvest_crop', description: `Harvest mature ${cropType} and replant them`, skillId: 'harvest_crops', agent: 'Survival', args: { cropType, maxCount: 16, replant: true } })
+        subtasks.push({ id: 'step_plant_crop', description: `Plant available ${cropType} for the next harvest`, skillId: 'plant_crops', agent: 'Survival', args: { cropType: seedName, maxCount: 16 } })
         subtasks.push({ id: 'step_eat_crop_food', description: 'Eat harvested food if hunger is low', skillId: 'eat_food', agent: 'Survival', args: {} })
       } else if (text.includes('hunt')) {
         subtasks.push({
@@ -392,4 +436,3 @@ export class TaskPlanner {
 }
 
 export const taskPlanner = new TaskPlanner()
-

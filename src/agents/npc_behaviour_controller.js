@@ -32,6 +32,13 @@ export class NPCBehaviourController {
 
   setCognitiveLoop(loop) { this.cognitiveLoop = loop }
 
+  setModeController(modeController) { this.modeController = modeController }
+
+  canRun() {
+    if (this.modeController) return this.modeController.canRunNpc()
+    return !this.taskExecutor.activeTask && !(this.taskExecutor.queue?.length) && !this.taskExecutor.isPaused && !this.taskExecutor.isEmergencyStopped
+  }
+
   setProfession(profession) {
     const normalized = String(profession).toLowerCase()
     if (!PROFESSIONS.has(normalized)) throw new Error(`Unsupported profession: ${profession}`)
@@ -71,14 +78,22 @@ export class NPCBehaviourController {
     if (this.bot.inventory?.items && inventoryCount === 0) return { state: 'working', activity: 'survival bootstrap', instruction: 'run the survival bootstrap and establish a safe base' }
     if (time >= 12000 && time <= 23000) return { state: 'night', activity: 'finding bed and setting spawn', instruction: 'find a bed and sleep to set spawn point' }
     const activities = {
-      farmer: 'inspect the farm and harvest mature crops', miner: 'collect useful nearby resources for survival', builder: 'inspect the home and plan maintenance', explorer: 'collect useful nearby resources for survival',
-      lumberjack: 'collect 4 oak logs', fisherman: 'find food and eat', blacksmith: 'inspect inventory and equipment', trader: 'locate villagers and useful trades', guard: 'protect the base', researcher: 'collect useful nearby resources for survival',
+      farmer: 'inspect the farm and harvest mature crops',
+      miner: 'mine 16 stone',
+      builder: 'collect 8 oak logs',
+      explorer: 'explore the surrounding area',
+      lumberjack: 'collect 4 oak logs',
+      fisherman: 'find food and eat',
+      blacksmith: 'craft stone pickaxe',
+      trader: 'find a village',
+      guard: 'protect the base',
+      researcher: 'explore the surrounding area',
     }
     return { state: 'working', activity: `${this.profession} routine`, instruction: activities[this.profession] }
   }
 
   async tick() {
-    if (!this.bot.entity || this.taskExecutor.activeTask || this.taskExecutor.queue?.length || this.taskExecutor.isPaused || this.taskExecutor.isEmergencyStopped) return
+    if (!this.bot.entity || !this.canRun()) return
     if (this.now() - this.lastDecisionAt < this.intervalMs) return
     const decision = this.chooseActivity()
     this.state = decision.state; this.activity = decision.activity; this.lastDecisionAt = this.now()

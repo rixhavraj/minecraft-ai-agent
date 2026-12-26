@@ -24,6 +24,16 @@ A locally hosted, owner-controlled autonomous AI squad for Minecraft Java Editio
 
 ---
 
+## Connection Recovery and Model Planning
+
+The Minecraft supervisor owns the single active connection. The task executor attaches only after login and a verified player spawn, and each connection has a generation ID so work from an old socket cannot control a replacement bot. On disconnect, active owner work is paused and checkpointed (instruction/source, plan, step/results, restrictions, recovery count, and verified location, vitals, and inventory). Resume waits for a new spawn and executor attachment; saved steps are revalidated before continuation. Missing resources or skills leave the task in `WAITING_FOR_INPUT` and send Telegram a context-rich assistance request.
+
+Natural-language planning can use a structured JSON response validated with Zod; the model cannot choose executable skill IDs or send arbitrary code. Minecraft state changes remain in the registered JavaScript skills. If the model is unavailable, deterministic planning continues.
+
+Configure `OPENROUTER_API_KEY` and `OPENROUTER_MODEL=openrouter/free` for OpenRouter's free-model router, or set `OPENROUTER_MODEL` to a pinned model. The default provider order is OpenRouter followed by optional local Ollama (`OLLAMA_BASE_URL` and `OLLAMA_MODEL`). Model requests have bounded retries and timeouts and record latency/token usage. The LLM is used for task interpretation, not movement ticks or health polling.
+
+---
+
 ## The 10 Squad Agents
 
 1. **Commander**: Receives commands from the owner, delegates to specialized agents, coordinates execution.
@@ -64,6 +74,7 @@ Send commands or instructions to the Telegram bot:
 
 ### Natural Language Instructions
 - `"Collect 32 oak logs and build a small house"`
+- `"Build a small wooden house with a door, windows and a bed"`
 - `"Find food and cook it"`
 - `"Mine iron and craft tools"`
 - `"Build a safe base, collect food, prepare tools, and protect the area"`
@@ -85,3 +96,5 @@ Run the automated test suite covering all modules:
 npm test
 ```
 All unit tests, skills registry, task planner, task executor, agent registry, command dispatcher, and memory store tests run with zero external dependencies using Node.js built-in test runner.
+
+The live reconnect harness (`npm run acceptance:connection`) and world-changing live task checks require an intentionally configured Minecraft test server. Set `LIVE_CONNECTION_INSTRUCTION` to exercise a particular task through the controlled reconnect harness. They should not be reported as passed based on unit tests alone.

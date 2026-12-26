@@ -21,6 +21,84 @@ import { Vec3 } from 'vec3'
 const { goals: { GoalNear, GoalGetToBlock } } = pathfinderPackage
 const log = logger.child({ component: 'BuildingSkills' })
 
+function smallHouseBlueprint(material, origin, includeWindows = false) {
+  const layers = []
+  const floor = []
+  const roof = []
+  for (let x = 0; x < 5; x += 1) {
+    for (let z = 0; z < 5; z += 1) {
+      floor.push({ x, z, block: material })
+      roof.push({ x, z, block: material })
+    }
+  }
+  layers.push({ y: 0, blocks: floor })
+
+  for (let y = 1; y <= 3; y += 1) {
+    const blocks = []
+    for (let x = 0; x < 5; x += 1) {
+      for (let z = 0; z < 5; z += 1) {
+        const perimeter = x === 0 || x === 4 || z === 0 || z === 4
+        const doorway = z === 0 && x === 2 && y <= 2
+        const window = includeWindows && y === 2
+          && ((z === 0 && (x === 1 || x === 3)) || ((x === 0 || x === 4) && z === 2))
+        if (perimeter && !doorway && !window) blocks.push({ x, z, block: material })
+      }
+    }
+    layers.push({ y, blocks })
+  }
+  layers.push({ y: 4, blocks: roof })
+  return { name: 'Small Wooden House (5x5)', origin, layers }
+}
+
+function findInventoryItem(bot, predicate) {
+  return bot.inventory.items().find((item) => predicate(item.name))
+}
+
+function houseFeaturePositions(origin) {
+  return [
+    { x: origin.x + 1, y: origin.y + 2, z: origin.z },
+    { x: origin.x + 3, y: origin.y + 2, z: origin.z },
+    { x: origin.x, y: origin.y + 2, z: origin.z + 2 },
+    { x: origin.x + 4, y: origin.y + 2, z: origin.z + 2 },
+  ]
+}
+
+function verifySmallHouse(bot, args, result) {
+  if (!result?.origin) return { valid: false, reason: 'House origin was not recorded' }
+  const material = args.material ?? 'oak_planks'
+  const origin = result.origin
+  const windowsBlock = result.windowBlockName
+  const bedBlock = result.bedBlockName
+  const blueprint = smallHouseBlueprint(material, origin, Boolean(args.includeWindows))
+
+  for (const layer of blueprint.layers) {
+    for (const block of layer.blocks) {
+      if (bot.blockAt(new Vec3(origin.x + block.x, origin.y + layer.y, origin.z + block.z))?.name !== block.block) {
+        return { valid: false, reason: 'One or more house blocks are missing' }
+      }
+    }
+  }
+  if (args.includeDoor && !bot.blockAt(new Vec3(origin.x + 2, origin.y + 1, origin.z))?.name.endsWith('_door')) {
+    return { valid: false, reason: 'The entrance door is missing' }
+  }
+  if (args.includeWindows) {
+    if (!windowsBlock || houseFeaturePositions(origin).some(({ x, y, z }) => bot.blockAt(new Vec3(x, y, z))?.name !== windowsBlock)) {
+      return { valid: false, reason: 'One or more requested windows are missing' }
+    }
+  }
+  if (args.includeBed) {
+    if (!bedBlock) return { valid: false, reason: 'The interior bed is missing' }
+    let bedBlocks = 0
+    for (let x = 1; x <= 3; x += 1) {
+      for (let z = 1; z <= 3; z += 1) {
+        if (bot.blockAt(new Vec3(origin.x + x, origin.y + 1, origin.z + z))?.name === bedBlock) bedBlocks += 1
+      }
+    }
+    if (bedBlocks < 2) return { valid: false, reason: 'The placed bed is incomplete' }
+  }
+  return { valid: true }
+}
+
 // ─── Helper: Place a single block at target position ─────────────────────────
 async function placeBlockAt(bot, blockName, targetPos, context) {
   // Check if already block at position
@@ -171,6 +249,9 @@ skillRegistry.register({
     originX: { type: 'number', required: false, description: 'Origin X' },
     originY: { type: 'number', required: false, description: 'Origin Y' },
     originZ: { type: 'number', required: false, description: 'Origin Z' },
+    includeDoor: { type: 'boolean', required: false, default: false },
+    includeWindows: { type: 'boolean', required: false, default: false },
+    includeBed: { type: 'boolean', required: false, default: false },
   },
   requires: [],
   permissions: ['*'],
@@ -178,55 +259,52 @@ skillRegistry.register({
 
   async execute(bot, args, context) {
     const material = args.material ?? 'oak_planks'
+    const doorItem = args.includeDoor ? findInventoryItem(bot, (name) => name.endsWith('_door')) : null
+    const windowsItem = args.includeWindows
+      ? findInventoryItem(bot, (name) => name === 'glass_pane' || name.endsWith('_stained_glass_pane'))
+      : null
+    const bedItem = args.includeBed ? findInventoryItem(bot, (name) => name.endsWith('_bed')) : null
+    const missing = [
+      args.includeDoor && !doorItem ? 'a wooden door' : null,
+      args.includeWindows && (!windowsItem || windowsItem.count < 4) ? 'four glass panes' : null,
+      args.includeBed && !bedItem ? 'a bed' : null,
+    ].filter(Boolean)
+    if (missing.length) {
+      return { success: false, failureClass: 'MISSING_RESOURCE', error: `Missing building materials: ${missing.join(', ')}` }
+    }
+
     const pos = bot.entity.position
     const ox = args.originX ?? Math.floor(pos.x) + 2
     const oy = args.originY ?? Math.floor(pos.y)
     const oz = args.originZ ?? Math.floor(pos.z) + 2
+    const origin = { x: ox, y: oy, z: oz }
+    const blueprint = smallHouseBlueprint(material, origin, Boolean(args.includeWindows))
+    const structure = await skillRegistry.get('build_structure').execute(bot, { blueprint }, context)
+    if (!structure.success) return structure
 
-    // Generate 5x4x5 house blueprint
-    const layers = []
-
-    // Layer 0: Floor (5x5)
-    const floorBlocks = []
-    for (let x = 0; x < 5; x++) {
-      for (let z = 0; z < 5; z++) {
-        floorBlocks.push({ x, z, block: material })
+    let featuresBuilt = true
+    if (doorItem) featuresBuilt = await placeBlockAt(bot, doorItem.name, new Vec3(ox + 2, oy + 1, oz), context) && featuresBuilt
+    if (windowsItem) {
+      for (const position of houseFeaturePositions(origin)) {
+        featuresBuilt = await placeBlockAt(bot, windowsItem.name, new Vec3(position.x, position.y, position.z), context) && featuresBuilt
       }
     }
-    layers.push({ y: 0, blocks: floorBlocks })
-
-    // Layers 1 to 3: Walls with door opening at x=2, z=0
-    for (let y = 1; y <= 3; y++) {
-      const wallBlocks = []
-      for (let x = 0; x < 5; x++) {
-        for (let z = 0; z < 5; z++) {
-          const isPerimeter = x === 0 || x === 4 || z === 0 || z === 4
-          const isDoor = z === 0 && x === 2 && y <= 2
-          if (isPerimeter && !isDoor) {
-            wallBlocks.push({ x, z, block: material })
-          }
-        }
-      }
-      layers.push({ y, blocks: wallBlocks })
+    if (bedItem) {
+      featuresBuilt = await placeBlockAt(bot, bedItem.name, new Vec3(ox + 2, oy + 1, oz + 2), context) && featuresBuilt
     }
-
-    // Layer 4: Roof (5x5 ceiling)
-    const roofBlocks = []
-    for (let x = 0; x < 5; x++) {
-      for (let z = 0; z < 5; z++) {
-        roofBlocks.push({ x, z, block: material })
-      }
+    return {
+      ...structure,
+      success: featuresBuilt,
+      origin,
+      features: { door: Boolean(doorItem), windows: Boolean(windowsItem), bed: Boolean(bedItem) },
+      doorBlockName: doorItem?.name ?? null,
+      windowBlockName: windowsItem?.name ?? null,
+      bedBlockName: bedItem?.name ?? null,
+      error: featuresBuilt ? undefined : 'One or more requested house features could not be placed',
     }
-    layers.push({ y: 4, blocks: roofBlocks })
-
-    const blueprint = {
-      name: 'Small Wooden House (5x5)',
-      origin: { x: ox, y: oy, z: oz },
-      layers,
-    }
-
-    return skillRegistry.get('build_structure').execute(bot, { blueprint }, context)
   },
+
+  verify: verifySmallHouse,
 })
 
 // ─── build_stone_house ───────────────────────────────────────────────────────
@@ -477,4 +555,3 @@ skillRegistry.register({
     }
   },
 })
-

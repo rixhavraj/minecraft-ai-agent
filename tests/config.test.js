@@ -57,3 +57,9 @@ test('configuration supports Google and ordered provider fallback', () => {
   assert.deepEqual(result.providers.providerOrder, ['google', 'groq', 'openrouter']);
   assert.equal(result.providers.googleApiKey, 'local-google-key');
 });
+
+test('configuration supports OpenRouter free and configurable pinned models', () => {
+  assert.equal(parseConfig({}).providers.openRouterModel, 'openrouter/free');
+  const result = parseConfig({ OPENROUTER_MODEL: 'provider/pinned-model' });
+  assert.equal(result.providers.openRouterModel, 'provider/pinned-model');
+});

@@ -33,17 +33,20 @@ export class BenchmarkRunner {
       taskId = task.id
       const deadline = startedAt + timeoutMs
       let persisted
+      let waitingForInput = false
       while (Date.now() < deadline) {
         persisted = memoryStore.getTask(taskId)
-        if (['completed', 'failed', 'cancelled'].includes(persisted?.status)) break
+        const checkpoint = persisted ? memoryStore.getLatestTaskCheckpoint(taskId) : null
+        waitingForInput = checkpoint?.status === 'waiting_for_input' || checkpoint?.status === 'waiting_for_resources'
+        if (['completed', 'failed', 'cancelled'].includes(persisted?.status) || waitingForInput) break
         await new Promise((resolve) => setTimeout(resolve, this.pollMs))
       }
       persisted = memoryStore.getTask(taskId)
-      const timedOut = !persisted || !['completed', 'failed', 'cancelled'].includes(persisted.status)
+      const timedOut = !waitingForInput && (!persisted || !['completed', 'failed', 'cancelled'].includes(persisted.status))
       if (timedOut) this.executor.cancelCurrent?.()
       const metrics = {
         success: persisted?.status === 'completed',
-        status: timedOut ? 'timeout' : persisted.status,
+        status: waitingForInput ? 'waiting_for_input' : timedOut ? 'timeout' : persisted.status,
         taskId,
         durationMs: Date.now() - startedAt,
         timedOut,
